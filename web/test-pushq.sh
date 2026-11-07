@@ -17,6 +17,8 @@ http.createServer((q,r)=>{let b="";q.on("data",d=>b+=d).on("end",()=>{
 FAKE=$!
 printf "INGEST_KEY=k\nLINE_SECRET=s\nLINE_TOKEN=t\nLINE_ALLOW=Ua,Ub\nTEST_NOW=1\nNO_LINKCHECK=1\nLINE_API=http://127.0.0.1:$LP\n" > .dev.vars
 npx wrangler d1 execute radar-db --local --persist-to $P --file=schema.sql >/dev/null 2>&1
+# 11/07 晚：朋友就算舊資料 push:true 也不收推播（下面 multicast 2＝只有 LINE_ALLOW 兩位）
+npx wrangler d1 execute radar-db --local --persist-to $P --command "INSERT INTO blobs (k, v, exp) VALUES ('lm-members', '[{\"id\":\"Ufriend\",\"name\":\"\",\"at\":\"\",\"push\":true}]', NULL)" >/dev/null 2>&1
 npx wrangler dev --local --persist-to $P --port $PORT --test-scheduled > $P/dev.log 2>&1 &
 DEV=$!
 for i in $(seq 1 40); do curl -s $B/ >/dev/null 2>&1 && break; sleep 1; done
@@ -32,16 +34,18 @@ flush() { curl -s -X POST $B/api/ingest/notify -H 'X-Ingest-Key: k' -H 'Content-
 add 2026-10-28T07:10 "$(card a1 70)" "$(card a2 75)" >/dev/null; [ "$(pushes)" = 0 ] && ok "07:10 早上 9 點前 2 件：只累積" || bad "9 點前不該推"
 add 2026-10-28T08:50 "$(card a3 96)" >/dev/null; [ "$(pushes)" = 0 ] && ok "08:50 就算 96 分也等 9 點" || bad "9 點前特急也不該推"
 flush 2026-10-28T09:00 start >/dev/null; [ "$(pushes)" = 1 ] && last | grep -q 'multicast 2｜🌅.*｜3件' && ok "09:00 準點：整晚 3 件一起推給 2 人（不管幾件）" || bad "早上第一則：$(last)"
-# 11/07 規則：每天只有 9 點推＋白天 85 分以上即時推（只推那幾件）；不再滿 5 件就推、20 點不收尾
-add 2026-10-28T11:10 "$(card b1 70)" "$(card b2 70)" "$(card b3 70)" >/dev/null; [ "$(pushes)" = 1 ] && ok "11:10 白天 3 件：累積" || bad "白天一般件不該推"
+# 11/07 晚恢復舊規則（推播只給佑昇、玟靜）：85 分以上或滿 5 件就連同累積的一起推、20 點收尾
+add 2026-10-28T11:10 "$(card b1 70)" "$(card b2 70)" "$(card b3 70)" >/dev/null; [ "$(pushes)" = 1 ] && ok "11:10 白天 3 件：累積" || bad "白天未滿 5 件不該推"
 add 2026-10-28T13:10 "$(card b3 70)" >/dev/null; add 2026-10-28T13:20 "$(card b4 70)" "$(card b5 70)" >/dev/null
-[ "$(pushes)" = 1 ] && ok "13:20 累積到 5 件：不推（滿 5 件規則取消）" || bad "滿 5 件不該推：$(last)"
-add 2026-10-28T14:10 "$(card c2 86)" >/dev/null
-[ "$(pushes)" = 2 ] && last | grep -q '🔥.*｜1件' && ok "14:10 有 86 分：只推那 1 件（其餘 5 件留到明天）" || bad "特急件：$(last)"
-P0=$(pushes); flush 2026-10-28T20:00 end >/dev/null; [ "$(pushes)" = $P0 ] && ok "20:00 不再收尾" || bad "20 點不該推：$(last)"
+[ "$(pushes)" = 2 ] && last | grep -q '📦.*｜5件' && ok "13:20 累積滿 5 件（同一件不重複算）：推" || bad "滿 5 件：$(last)"
+add 2026-10-28T14:00 "$(card c1 70)" >/dev/null; add 2026-10-28T14:10 "$(card c2 86)" >/dev/null
+[ "$(pushes)" = 3 ] && last | grep -q '🔥.*｜2件' && ok "14:10 有 86 分：連同累積的 1 件一起推" || bad "特急件：$(last)"
+add 2026-10-28T15:00 "$(card d1 70)" >/dev/null
+P0=$(pushes); flush 2026-10-28T20:00 end >/dev/null; [ "$(pushes)" = $((P0 + 1)) ] && last | grep -q '🌙.*｜1件' && ok "20:00 收尾：剩的推出去" || bad "20 點收尾：$(last)"
+P0=$(pushes)
 add 2026-10-28T21:10 "$(card f1 99)" >/dev/null; add 2026-10-28T23:30 "$(card f2 70)" >/dev/null
 [ "$(pushes)" = $P0 ] && ok "21:10 99 分、23:30 一件：晚上都只累積" || bad "晚上不該推"
-flush 2026-10-29T09:00 start >/dev/null; [ "$(pushes)" = $((P0 + 1)) ] && last | grep -q '🌅.*｜7件' && ok "隔天 09:00 推昨天白天＋晚上累積的 7 件（同一件不重複）" || bad "隔天早上：$(last)"
+flush 2026-10-29T09:00 start >/dev/null; [ "$(pushes)" = $((P0 + 1)) ] && last | grep -q '🌅.*｜2件' && ok "隔天 09:00 推整晚累積的 2 件" || bad "隔天早上：$(last)"
 P0=$(pushes); flush 2026-10-29T09:30 start >/dev/null; [ "$(pushes)" = $P0 ] && ok "沒有累積就不推" || bad "空的也推了"
 # 下架過濾：交 3 件，再告訴網站只剩 1 件還符合
 add 2026-10-29T10:00 "$(card g1 70)" "$(card g2 70)" "$(card g3 70)" >/dev/null
@@ -59,7 +63,8 @@ echo 17 > $P/used
 # 準點觸發（Worker 定時）：/__scheduled 模擬 09:00 的 cron
 add 2026-10-30T07:00 "$(card s1 70)" >/dev/null; P0=$(pushes)
 curl -s "$B/__scheduled?cron=0+12+*+*+*" >/dev/null; sleep 2
-[ "$(pushes)" = $P0 ] && ok "Worker 20 點定時觸發不再推" || bad "20 點定時觸發推了"
+[ "$(pushes)" = $((P0 + 1)) ] && ok "Worker 20 點定時觸發收尾" || bad "20 點定時觸發沒推"
+add 2026-10-30T21:00 "$(card s2 70)" >/dev/null; P0=$(pushes)
 curl -s "$B/__scheduled?cron=0+1+*+*+*" >/dev/null; sleep 2
 [ "$(pushes)" = $((P0 + 1)) ] && ok "Worker 定時觸發（cron 0 1 * * *＝台灣 9 點）會推" || bad "定時觸發沒推"
 grep -iE "error|exception" $P/dev.log | grep -v "api.line.me" | head -3

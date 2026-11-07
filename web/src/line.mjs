@@ -561,12 +561,30 @@ export function matchLine(x) {
 const MEM = 'lm-members', PEND = 'lm-pending', LOG_DAYS = 90;
 export const envIds = env => String(env.LINE_ALLOW || '').split(',').map(s => s.trim()).filter(Boolean);
 export const getMembers = async S => (await S.get(MEM, 'json')) || [];
-// 推播對象：LINE_TO（沒設＝LINE_ALLOW）＋ 收推播的朋友
-//   11/07 用戶：4 人都一樣（每天 9 點＋85 分以上特急），額度規則在 pushq.mjs flush
+// 推播對象：LINE_TO（沒設＝LINE_ALLOW＝佑昇、玟靜）
+//   11/07 晚用戶：朋友不收推播（額度留給玟靜），要開發自己查；lm-members 的 push 不再看
 export async function pushIds(env) {
-  const base = String(env.LINE_TO || env.LINE_ALLOW || '').split(',').map(s => s.trim()).filter(Boolean);
-  const extra = (await getMembers(store(env))).filter(m => m.push).map(m => m.id);
-  return [...new Set([...base, ...extra])];
+  return [...new Set(String(env.LINE_TO || env.LINE_ALLOW || '').split(',').map(s => s.trim()).filter(Boolean))];
+}
+// 朋友（核准名單、不在 LINE_ALLOW）查開發時的保護（11/07 晚用戶：工具不要變成幫別人搶案）
+//   ・開發進度有人在跟（dev_status 不是「放棄」）的案子不列
+//   ・剛出現的屋主自售件 2 天、85 分以上特急件 1 天內不列（推播先給佑昇、玟靜）
+//   配對（幫客人找房）不擋
+export const GUARD = { own: 2, urgent: 1, score: 85 };
+export async function friendGuard(env, uid) {
+  if (envIds(env).includes(uid)) return null;
+  let hide = new Set();
+  try { hide = new Set((await env.DB.prepare(`SELECT item_id FROM dev_status WHERE status != '放棄'`).all()).results.map(r => r.item_id)); }
+  catch (e) { console.log(`讀開發進度失敗：${e.message}`); }
+  return { hide, now: Date.now() };
+}
+export function guardOk(g, x) {
+  if (!g) return true;
+  if (g.hide.has(x.id)) return false;
+  const age = g.now - (x.f || 0);
+  if (x.own >= 1 && age < GUARD.own * 864e5) return false;
+  if (x.sc >= GUARD.score && age < GUARD.urgent * 864e5) return false;
+  return true;
 }
 async function profileName(env, uid) {
   try {
@@ -717,6 +735,8 @@ export async function usage(env, days = 7) {
   const rs = (await env.DB.prepare("SELECT v FROM blobs WHERE k LIKE 'lg-%' AND exp >= ? ORDER BY k").bind(since).all()).results;
   const S = store(env), ms = await getMembers(S), ids = envIds(env);
   const names = Object.fromEntries(ms.map(x => [x.id, x.name]));
+  // 直接寫在 LINE_ALLOW 的人（不是核准進來的）沒存名字 → 查 LINE 名稱（11/07 用戶：「名單2是玟靜嗎」）
+  for (const id of ids.slice(1)) if (!names[id]) names[id] = await profileName(env, id).catch(() => '');
   const who = id => names[id] || (ids.indexOf(id) === 0 ? '管理者' : ids.includes(id) ? `名單${ids.indexOf(id) + 1}` : id.slice(0, 6));
   return { days, members: ms.map(x => ({ name: x.name, at: x.at, push: x.push })), learned: (await S.get('learn-list', 'json')) || [], logs: rs.map(r => { const j = JSON.parse(r.v); return { ...j, u: who(j.u) }; }) };
 }
@@ -774,7 +794,7 @@ export async function answerFor(S, uid, text) {
   const tks = needT ? await Promise.all(q.ds.map(d => S.get(`line-pt${meta.districts.indexOf(d)}`, 'json'))) : [];
   const items = parts.flatMap((p, i) => !p || p.d !== q.ds[i] ? [] : q.mode === 'match'
     ? p.items.map((a, j) => { const o = poolItem(a, meta.pkeys, p.d, j); if (needT) o.t = tks[i]?.t[j] || ''; return o; })
-    : p.items.map((x, j) => (x._d = p.d, x._j = j, x)));
+    : p.items.map((x, j) => (x._d = p.d, x._j = j, x)).filter(x => guardOk(S.guard, x)));
   let res = filter(items, q);
   // 查不到 → 自動拿掉擋最多的那個條件，直接列出來並註明（11/07 用戶：有問題能線上解決，不用等回報）
   //   只剩看不懂的字（全部 kw）不放寬，走下面「看不懂」；全台中只剩一個條件也不放寬（會變成列全台中）
@@ -1006,11 +1026,9 @@ async function handle(env, ev) {
       continue;
     }
     // 朋友自己開關新案推播（每多一人每次推播多用 1 則額度；額度不夠時網站會自動少推）
+    // 11/07 晚：推播只給管理者（額度有限），朋友改成自己查
     if (me && /^(訂閱推播|開推播|推播開|收推播|取消推播|關推播|推播關|不要推播)$/.test(t)) {
-      const on = /^(訂閱推播|開推播|推播開|收推播)$/.test(t);
-      me.push = on;
-      await S.put(MEM, JSON.stringify(mem));
-      await reply(env, e.replyToken, on ? '✅ 之後每天早上 9 點會推給你當天的開發清單\n其他時間點選單「今天的案件」或打字自己查；不要了打「取消推播」' : '已關掉新案推播，查詢照常可以用');
+      await reply(env, e.replyToken, '官方帳號每月推播則數有限，推播只發給管理者 🙏\n要開發時點選單「今天的案件」或直接打字查（例如「這週 降價」），查詢不限次數');
       continue;
     }
     // 使用規則（11/07）：選單按鈕／打「規則」「開發規則」「配對規則」「同公司」「推播規則」
@@ -1061,6 +1079,7 @@ export async function respond(env, S, uid, t) {
     return { out: UNSOLVED, r: 'ai-x', why: '貼連結查單一案件（還不支援）' };
   // 上一次查詢要先讀（answerFor 查到結果會覆寫 lq-）
   const last0 = env.AI ? await S.get(`lq-${uid}`, 'json') : null;
+  S.guard = env.DB ? await friendGuard(env, uid) : null;   // 同一次 webhook 可能有好幾人的訊息，每次重算
   // 選單「今天的案件」＝查「新上架」（回覆不花推播額度）
   const out = await answerFor(S, uid, /^(今天的案件|今天案件|今日案件|今天的開發清單)$/.test(t) ? '新上架' : t);
   const r = outcome(out);

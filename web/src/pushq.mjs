@@ -1,5 +1,4 @@
-// LINE 新案推播：累積佇列＋時段規則（用戶 10/24 定；11/07 改：每天只有 9 點推＋白天 85 分以上即時推，4 人都收，見 decide()）
-//   下面是 10/24 舊規則說明，「滿 5 件」「20:00 收尾」已取消
+// LINE 新案推播：累積佇列＋時段規則（用戶 10/24 定；11/07 晚恢復：推播只給 LINE_TO／LINE_ALLOW（佑昇、玟靜），朋友不收、自己查）
 //   GitHub 排程常晚 10–30 分鐘 → 準點的 9 點、20 點改由 Worker 定時觸發（wrangler.toml crons）推；
 //   GitHub 每次排程只把這次的新案交進來（/api/ingest/notify，tools/notify.js），白天符合條件當下就推
 //   ・20:00–隔天 9:00 只累積（特急也等早上）
@@ -36,14 +35,16 @@ export const count = q => (q?.cards.length || 0) + Object.values(q?.clients || {
 // 交進新案時要不要馬上推（9 點的準點推由定時觸發做）
 //   11/07 用戶改規則（4 人都收、每天約 4 則額度）：每天只有早上 9 點推一次＝今天要做的事；
 //   白天只有 85 分以上才即時推（只推那幾件，其餘留到隔天早上）；不再「滿 5 件就推」，20 點不再收尾
+//   11/07 晚用戶：朋友不收推播（額度留給玟靜），「85 分特急」「累積滿 5 件」「20 點收尾」舊規則恢復
 export function decide(q, ms, R = RULE) {
   const h = tw(ms).getUTCHours();
   if (!count(q) || h < R.start || h >= R.end) return null;
   if (q.cards.some(c => c.sc >= R.urgent)) return 'urgent';
+  if (count(q) >= R.min) return 'min';
   return null;
 }
 
-const HEAD = { start: '🌅 今天的開發清單（昨天 9 點後新出現的）', urgent: '🔥 特急件（85 分以上），先看這幾件', min: '📦 累積滿 5 件', end: '🌙 今天收尾', test: '🧪 測試推播・只推給你' };
+const HEAD = { start: '🌅 早安，整晚累積的新案', urgent: '🔥 有特急件（85 分以上）', min: '📦 累積滿 5 件', end: '🌙 今天收尾', test: '🧪 測試推播・只推給你' };
 // 11/07 用戶：「推沒過期的案件、可以直接看」→ 每件都列出來（附還在架的平台連結），不再附要登入的網站網址；
 //   一個對話框放不下就分成好幾框（同一次推送最多 5 框，額度一樣只算 1 則×人數）
 const BOX = 4900;
@@ -133,13 +134,10 @@ const recipients = (env, why) => pushIds(env, why);
 //   qIn：測試推播用自己那份（不碰正式佇列）
 export async function flush(env, why, ms = Date.now(), qIn = null) {
   const S = store(env);
-  if (why === 'end') return { pushed: 0, why, note: '20 點不再收尾（11/07 改規則），留到明天 9 點一起推' };
   const qAll = qIn || merge(await S.get('nq', 'json'));
   qAll.cards = await relink(env, qAll.cards);   // 推前重挑連結：同一案改用還在架的平台（永慶、信義優先）
-  // 特急：只推 85 分以上那幾件，其餘（含客戶新配對）留到明天早上
-  const isU = c => c.sc >= RULE.urgent;
-  const q = why === 'urgent' ? { cards: qAll.cards.filter(isU), clients: {}, pushes: qAll.pushes } : qAll;
-  const rest = why === 'urgent' ? { cards: qAll.cards.filter(c => !isU(c)), clients: qAll.clients } : { cards: [], clients: {} };
+  // 舊規則：每次推都連同之前累積的一起推（特急、滿 5 件、收尾都一樣）
+  const q = qAll, rest = { cards: [], clients: {} };
   if (!count(q)) return { pushed: 0, why, note: '沒有累積的' };
   const all = await recipients(env, why), to = why === 'test' ? all.slice(0, 1) : all;
   if (!to.length || !env.LINE_TOKEN) return { pushed: 0, why, note: '沒設 LINE_TOKEN／推播對象' };
@@ -189,7 +187,7 @@ export async function ingest(env, add, ms = Date.now()) {
   if (add.test) return { queued: count(q) - (add.cards || []).length, ...(await flush(env, 'test', ms, q)) };
   await S.put('nq', JSON.stringify(q));
   const why = decide(q, ms);
-  if (!why) return { queued: count(q), pushed: 0, note: tw(ms).getUTCHours() >= RULE.end || tw(ms).getUTCHours() < RULE.start ? '晚上只累積，早上 9 點推' : `累積到明天 9 點（白天只有 ${RULE.urgent} 分以上才即時推）` };
+  if (!why) return { queued: count(q), pushed: 0, note: tw(ms).getUTCHours() >= RULE.end || tw(ms).getUTCHours() < RULE.start ? '晚上只累積，早上 9 點推' : `累積中（${RULE.urgent} 分以上或滿 ${RULE.min} 件就推，20 點收尾）` };
   return { queued: count(q), ...(await flush(env, why, ms)) };
 }
 
