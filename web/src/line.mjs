@@ -656,13 +656,13 @@ const ADMIN_HELP = `🛠 管理者模式（只有你的對話有）：
 ・問題：朋友最近 7 天查不到／看不懂／找不到地點／回報的句子（「問題 30」看 30 天）；朋友打「回報」會主動推給你
 ・使用量：每個人最近 7 天查幾次
 ・學到的：AI 學會的說法（之後同一句直接照著查）；改錯的「忘記 3」
-・朋友問到系統答不了的，會回他「已回報 佑昇處理」並推給你（每天最多 5 則）`;
+・朋友問到系統答不了的，會回他「已回報 佑昇處理」；不另外推播（省額度），你下次查詢時回覆最後會提醒「有 N 個答不了」，打「問題」看`;
 
 // 管理者指令（只有 LINE_ALLOW 第一位）
 async function adminCmd(env, S, t) {
   let m;
   if (/^(管理|管理指令|管理者|管理員|admin)$/i.test(t)) return { t: ADMIN_HELP, b: ADMIN_BTNS };
-  if ((m = t.match(/^(?:問題|狀況|回報清單)\s*(\d{1,2})?$/))) return { t: await problems(env, S, Number(m[1] || 7)), b: ADMIN_BTNS };
+  if ((m = t.match(/^(?:問題|狀況|回報清單)\s*(\d{1,2})?$/))) { await S.put(UNSEEN, '0'); return { t: await problems(env, S, Number(m[1] || 7)), b: ADMIN_BTNS }; }
   if (/^(使用量|用量|統計)$/.test(t)) {
     const { logs } = await usage(env, 7);
     const by = {};
@@ -1036,20 +1036,17 @@ async function handle(env, ev) {
     if (ru) { await reply(env, e.replyToken, ru, RULE_BTNS); await logUse(S, { u: uid, n: name, t: t.slice(0, 200), r: 'rule', ms: 0 }); continue; }
     const t0 = Date.now();
     const { out, r, ai, model, why } = await respond(env, S, uid, t);
-    await reply(env, e.replyToken, out, out === WELCOME || out.endsWith(HELP) || out.startsWith('看不懂'));
+    const quick = out === WELCOME || out.endsWith(HELP) || out.startsWith('看不懂');
+    await reply(env, e.replyToken, uid === ids[0] ? out + await unseenNote(S) : out, quick);
     await logUse(S, { u: uid, n: name, t: t.slice(0, 200), r, ms: Date.now() - t0, ...(ai ? { ai } : {}), ...(model ? { m: model } : {}), ...(why ? { why } : {}) });
-    // 答不了的 → 推給管理者（朋友才推；每天最多 REP_DAY 則，超過的照樣在「問題」清單）
-    if (r === 'ai-x' && uid !== ids[0] && ids[0]) {
-      const k = `rep-${twNow().slice(0, 10)}`, n = Number(await S.get(k)) || 0;
-      if (n < REP_DAY) {
-        await S.put(k, String(n + 1), { expirationTtl: 2 * 86400 });
-        await pushAdmin(env, ids[0], `🙋 ${name || '朋友'} 問了系統答不了的：\n「${t.slice(0, 200)}」${why ? `\n（${why.slice(0, 100)}）` : ''}`, ['問題']);
-      }
-    }
+    // 答不了的 → 記一筆「還沒看」，不即時推（11/07 用戶：推播每月 200 則要留給每天 9 點；之前每天最多 5 則推給管理者，最壞一個月 150 則）
+    //   管理者下次傳任何訊息，回覆最後提醒「有 N 個答不了」（回覆不花額度）；打「問題」看完歸零
+    if (r === 'ai-x' && uid !== ids[0]) await S.put(UNSEEN, String((Number(await S.get(UNSEEN)) || 0) + 1), { expirationTtl: 30 * 86400 });
   }
 }
-const REP_DAY = 5;
-// 還沒辦法處理的一律這樣回（11/07 用戶指定），問題記進 ai-x、推給管理者，之後照著優化
+const UNSEEN = 'rep-unseen';
+const unseenNote = async S => { const n = Number(await S.get(UNSEEN)) || 0; return n ? `\n\n📝 朋友有 ${n} 個問題系統答不了，打「問題」看` : ''; };
+// 還沒辦法處理的一律這樣回（11/07 用戶指定），問題記進 ai-x（管理者「問題」看），之後照著優化
 export const UNSOLVED = '已回報 佑昇處理';
 
 // 一句話 → 回覆：規則先查；規則答不好（看不懂／找不到地點／0 件／只回說明或整份規則）→ AI 客服（web/src/ai.mjs）
