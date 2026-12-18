@@ -11,6 +11,9 @@ import { store } from './store.mjs';
 import { pushIds } from './line.mjs';
 
 export const RULE = { start: 9, end: 20, min: 5, urgent: 85, reserve: 10 };
+// 推播總開關（12/18 用戶：案件開發推播先關）：true＝9 點、20 點、白天即時都不推，新案照樣累積；要恢復改回 false 再部署
+//   恢復前先清佇列，不然會一次推出關掉期間累積的全部
+export const PAUSED = true;
 const SITE = 'https://case-radar.yusheng1386.workers.dev';
 const tw = ms => new Date(ms + 8 * 3600e3);   // 用 getUTC* 讀台灣時間
 const cut = (s, n) => Array.from(String(s || '')).slice(0, n).join('');
@@ -133,6 +136,7 @@ const recipients = (env, why) => pushIds(env, why);
 // 把佇列推出去：查額度 → 建地圖 → 推 → 清空佇列；額度不夠就留著
 //   qIn：測試推播用自己那份（不碰正式佇列）
 export async function flush(env, why, ms = Date.now(), qIn = null) {
+  if (PAUSED && why !== 'test') return { pushed: 0, why, note: '推播已暫停（pushq.mjs PAUSED）' };
   const S = store(env);
   const qAll = qIn || merge(await S.get('nq', 'json'));
   qAll.cards = await relink(env, qAll.cards);   // 推前重挑連結：同一案改用還在架的平台（永慶、信義優先）
